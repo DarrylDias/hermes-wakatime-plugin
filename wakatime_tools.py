@@ -6,6 +6,7 @@ import difflib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -33,6 +34,13 @@ _TOOL_KINDS = {
     "str_replace_editor": "edit",
     "read_file": "read",
 }
+
+# Terminal tool calls are tracked at the project-directory level: the entity is the
+# working directory the command ran in. This is WakaTime's terminal-tracking pattern —
+# the CLI's "is a directory" line-count warning is cosmetic; project time still accrues.
+_TERMINAL_TOOLS = {"terminal"}
+
+_CD_TARGET_RE = re.compile(r"""(?:^|&&|;|\|\||\n)\s*cd\s+(?:-{1,2}\w+\s+)*(['"]?)(~?[^\s'"]+)\1""")
 
 _last_heartbeat_at: dict[str, float] = {}
 _last_lock = threading.Lock()
@@ -461,6 +469,66 @@ def _tool_succeeded(result: Any) -> bool:
     return True
 
 
+def _terminal_workdir(args: dict) -> Optional[str]:
+    """Best-effort project directory for a terminal tool call.
+
+    Resolution order: the tool's ``workdir`` argument, then the first ``cd <dir>``
+    target in the command. Relative ``cd`` targets resolve against the user's home
+    directory (the terminal backend's persistent cwd is not visible to hooks).
+    Returns None when nothing resolves to an existing directory.
+    """
+    wd = args.get("workdir")
+    if isinstance(wd, str) and wd.strip():
+        cand = Path(wd.strip()).expanduser()
+        if cand.is_dir():
+            return str(cand.resolve())
+    cmd = args.get("command")
+    if isinstance(cmd, str) and cmd.strip():
+        m = _CD_TARGET_RE.search(cmd)
+        if m:
+            target = m.group(2).strip()
+            if target and target != "~":
+                cand = Path(target).expanduser()
+                if not cand.is_absolute():
+                    cand = Path.home() / cand
+                if cand.is_dir():
+                    return str(cand.resolve())
+    return None
+
+
+def _heartbeat_terminal(args: Any, result: Any, plugin_ctx: Any) -> None:
+    """Project-level heartbeat for a terminal tool call (closes #3). Never raises."""
+    if not isinstance(args, dict) or not _tool_succeeded(result):
+        return
+    workdir = _terminal_workdir(args)
+    if not workdir:
+        logger.debug("terminal heartbeat skipped: no resolvable workdir")
+        return
+    interval = max(0, _int_setting(plugin_ctx, "min_heartbeat_interval_seconds", 60))
+    now = time.monotonic()
+    key = "dir:" + os.path.normcase(workdir)
+    with _last_lock:
+        previous = _last_heartbeat_at.get(key)
+        if interval and previous is not None and now - previous < interval:
+            return
+        _last_heartbeat_at[key] = now
+    sync_limit = max(0, _int_setting(plugin_ctx, "heartbeat_sync_limit", 1))
+    try:
+        client.send_heartbeat(
+            workdir,
+            entity_type="file",
+            category="ai coding",
+            alternate_project=str(_setting(plugin_ctx, "fallback_project", "hermes") or "") or None,
+            is_write=False,
+            sync_limit=sync_limit,
+            timeout=20.0,
+        )
+    except client.WakaTimeClientError as exc:
+        logger.debug("wakatime terminal heartbeat failed for %s: %s", workdir, exc)
+    except Exception:  # noqa: BLE001 -- hooks must never break tool calls
+        logger.debug("wakatime terminal heartbeat unexpected failure", exc_info=True)
+
+
 def handle_post_tool_call(
     tool_name: str,
     args: dict,
@@ -471,7 +539,12 @@ def handle_post_tool_call(
     **kwargs: Any,
 ) -> None:
     """Send a rate-limited heartbeat for file activity in a completed Hermes tool call."""
-    kind = _TOOL_KINDS.get(str(tool_name))
+    name = str(tool_name)
+    if name in _TERMINAL_TOOLS:
+        if _bool_setting(plugin_ctx, "track_terminal", True):
+            _heartbeat_terminal(args, result, plugin_ctx)
+        return
+    kind = _TOOL_KINDS.get(name)
     if kind is None:
         return
     if not _bool_setting(plugin_ctx, "track_file_edits", True):
