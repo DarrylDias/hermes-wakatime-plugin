@@ -110,6 +110,7 @@ Plugins panel):
 | `fallback_project` | `"hermes"` | Project name passed with `--alternate-project` when the CLI cannot detect one. |
 | `min_heartbeat_interval_seconds` | `60` | Per-file rate limit for automatic heartbeats. |
 | `track_file_edits` | `true` | Enable/disable automatic file-activity heartbeats. |
+| `track_terminal` | `true` | Send project-level heartbeats for terminal tool calls (workdir or leading cd target). |
 | `heartbeat_sync_limit` | `1` | Offline queue entries flushed alongside each heartbeat. `1` keeps hook latency low; `0` syncs all (slow). |
 | `idle_sync_interval_hours` | `1` | Minimum hours between background flushes of the offline queue (the host floors this to 1). |
 | `idle_sync_min_idle_minutes` | `15` | Minutes of Hermes inactivity required before the background sync idle task runs. |
@@ -148,6 +149,13 @@ Queued heartbeats are also flushed automatically in the background: an `offline-
 (default: at most hourly, after 15 minutes of inactivity, first run immediate) delivers them
 without a manual sync. Tune it with `idle_sync_interval_hours` / `idle_sync_min_idle_minutes`,
 or pause it with `hermes plugins idle-tasks wakatime --pause offline-sync`.
+
+`terminal` calls send one project-level heartbeat for the resolved working directory
+(the `workdir` argument, else the first `cd <dir>` target in the command), rate-limited
+per directory like files, so terminal-heavy stretches of a session accrue time instead
+of counting as idle gaps. Directory entities are WakaTime's terminal-tracking pattern;
+the CLI's "is a directory" line-count warning is cosmetic. Disable with
+`track_terminal: false`.
 
 ## CLI examples
 

@@ -61,7 +61,7 @@ class HeartbeatArgsTests(unittest.TestCase):
         self.assertTrue(os.path.isabs(entity))
         self.assertIn("--plugin", args)
         plugin_value = args[args.index("--plugin") + 1]
-        self.assertIn("hermes-wakatime/0.3.0", plugin_value)
+        self.assertIn("hermes-wakatime/0.4.0", plugin_value)
         self.assertIn("--write", args)
         self.assertIn("--ai-line-changes", args)
         self.assertIn("--sync-ai-disabled", args)
@@ -132,7 +132,7 @@ class CredentialMaskingTests(unittest.TestCase):
 
     def test_plugin_string(self):
         self.assertTrue(paths.plugin_string().startswith("hermes/"))
-        self.assertIn("hermes-wakatime/0.3.0", paths.plugin_string())
+        self.assertIn("hermes-wakatime/0.4.0", paths.plugin_string())
 
 
 class ToolSuccessTests(unittest.TestCase):
@@ -294,6 +294,68 @@ class IdleSyncTests(unittest.TestCase):
         import hermes_wakatime_plugin as plugin
 
         plugin.register(_LegacyPluginCtx())  # must not raise
+
+
+class TerminalTrackingTests(unittest.TestCase):
+    def setUp(self):
+        tools._last_heartbeat_at.clear()
+
+    def test_workdir_arg_resolves(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            got = tools._terminal_workdir({"workdir": td, "command": "ls"})
+            self.assertEqual(got, str(Path(td).resolve()))
+
+    def test_cd_target_resolves(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            got = tools._terminal_workdir({"command": f"cd {td} && make test"})
+            self.assertEqual(got, str(Path(td).resolve()))
+
+    def test_unresolvable_returns_none(self):
+        self.assertIsNone(tools._terminal_workdir({"command": "echo hello"}))
+        self.assertIsNone(tools._terminal_workdir({"command": "cd /nonexistent-dir-xyz && ls"}))
+
+    def test_terminal_call_sends_directory_heartbeat(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            with unittest.mock.patch.object(client, "send_heartbeat", return_value={"exit_code": 0}) as send:
+                tools.handle_post_tool_call("terminal", {"workdir": td, "command": "ls"}, "ok", plugin_ctx=None)
+            send.assert_called_once()
+            self.assertEqual(Path(send.call_args[0][0]).resolve(), Path(td).resolve())
+            self.assertEqual(send.call_args[1].get("category"), "ai coding")
+
+    def test_track_terminal_setting_disables(self):
+        import tempfile
+
+        class Ctx:
+            def get_config(self, key, default=None):
+                if key == "track_terminal":
+                    return False
+                return default
+
+        with tempfile.TemporaryDirectory() as td:
+            with unittest.mock.patch.object(client, "send_heartbeat") as send:
+                tools.handle_post_tool_call("terminal", {"workdir": td, "command": "ls"}, "ok", plugin_ctx=Ctx())
+            send.assert_not_called()
+
+    def test_rate_limited_per_directory(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            with unittest.mock.patch.object(client, "send_heartbeat", return_value={"exit_code": 0}) as send:
+                tools.handle_post_tool_call("terminal", {"workdir": td, "command": "ls"}, "ok", plugin_ctx=None)
+                tools.handle_post_tool_call("terminal", {"workdir": td, "command": "ls"}, "ok", plugin_ctx=None)
+            send.assert_called_once()
+
+    def test_failed_terminal_call_skipped(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            with unittest.mock.patch.object(client, "send_heartbeat") as send:
+                tools.handle_post_tool_call(
+                    "terminal", {"workdir": td, "command": "ls"},
+                    '{"success": false, "error": "boom"}', plugin_ctx=None,
+                )
+            send.assert_not_called()
 
 
 if __name__ == "__main__":

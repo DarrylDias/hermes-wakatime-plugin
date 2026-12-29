@@ -4,6 +4,17 @@ All notable changes to this plugin are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- Terminal work tracking: `terminal` tool calls send a project-level heartbeat for the
+  command's working directory (the `workdir` argument, else the first `cd <dir>` target,
+  relative targets resolved against the home directory), so build/test/git time between
+  file edits accrues on the dashboard instead of counting as idle gaps. New
+  `track_terminal` setting (default `true`); reuses the per-directory rate limit.
+  Closes #3.
+
 ## [0.3.0] - 2026-12-29
 
 ### Fixed
