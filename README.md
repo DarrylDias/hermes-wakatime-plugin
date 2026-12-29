@@ -111,6 +111,8 @@ Plugins panel):
 | `min_heartbeat_interval_seconds` | `60` | Per-file rate limit for automatic heartbeats. |
 | `track_file_edits` | `true` | Enable/disable automatic file-activity heartbeats. |
 | `heartbeat_sync_limit` | `1` | Offline queue entries flushed alongside each heartbeat. `1` keeps hook latency low; `0` syncs all (slow). |
+| `idle_sync_interval_hours` | `1` | Minimum hours between background flushes of the offline queue (the host floors this to 1). |
+| `idle_sync_min_idle_minutes` | `15` | Minutes of Hermes inactivity required before the background sync idle task runs. |
 
 Environment overrides: `WAKATIME_CLI` (CLI path), `WAKATIME_OAUTH_TOKEN`, `WAKATIME_API_KEY`,
 `WAKATIME_HOME`.
@@ -142,6 +144,10 @@ It skips failed tool calls and non-existent files. Files are rate-limited per ab
 and language are auto-detected by `wakatime-cli`; a fallback project is used when detection fails.
 When the API is rate-limited or a CLI backoff is active, the CLI queues heartbeats in
 `~/.wakatime/offline_heartbeats.bdb`; `wakatime_offline` and `wakatime_sync` expose that queue.
+Queued heartbeats are also flushed automatically in the background: an `offline-sync` idle task
+(default: at most hourly, after 15 minutes of inactivity, first run immediate) delivers them
+without a manual sync. Tune it with `idle_sync_interval_hours` / `idle_sync_min_idle_minutes`,
+or pause it with `hermes plugins idle-tasks wakatime --pause offline-sync`.
 
 ## CLI examples
 

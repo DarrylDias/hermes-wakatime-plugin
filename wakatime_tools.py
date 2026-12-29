@@ -9,6 +9,7 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 
@@ -337,6 +338,58 @@ def handle_sync(args: dict, plugin_ctx: Any = None, **kw: Any) -> str:
             "stderr": out.get("stderr") or None,
         }
     )
+
+
+# ---- background offline-queue sync (idle task) ----
+
+
+IDLE_SYNC_TASK_NAME = "offline-sync"
+
+
+def idle_sync_once(run_info: Any = None, plugin_ctx: Any = None) -> str:
+    """Flush queued offline heartbeats once; body of the ``offline-sync`` idle task.
+
+    The host may pass an ``IdleTaskRun`` positionally; the return value is a short
+    summary shown by ``hermes plugins idle-tasks``. Never raises: sync failures are
+    logged and reported as a summary so a broken API never breaks Hermes.
+    """
+    before = client.offline_count()
+    try:
+        out = client.sync_offline(limit=1000, timeout=120.0)
+    except client.WakaTimeClientError as exc:
+        logger.debug("wakatime idle sync failed", exc_info=True)
+        return f"sync failed: {exc}"[:200]
+    except Exception:  # noqa: BLE001 -- idle tasks must never break the host
+        logger.debug("wakatime idle sync unexpected failure", exc_info=True)
+        return "sync failed (unexpected error)"
+    if out.get("exit_code") not in (0, None):
+        return f"sync exited {out.get('exit_code')}"
+    after = client.offline_count()
+    synced = before - after if isinstance(before, int) and isinstance(after, int) else None
+    return f"synced {synced} queued heartbeat(s)" if synced else "offline queue already empty"
+
+
+def register_idle_sync(plugin_ctx: Any = None) -> bool:
+    """Register the ``offline-sync`` idle task that flushes queued heartbeats in the
+    background. Returns False when the host plugin context has no idle-task API
+    (older Hermes); the plugin still works, just without automatic delivery."""
+    register = getattr(plugin_ctx, "register_idle_task", None)
+    if not callable(register):
+        logger.debug("host has no register_idle_task; wakatime background sync disabled")
+        return False
+    try:
+        interval_hours = max(1.0, float(_setting(plugin_ctx, "idle_sync_interval_hours", 1)))
+        min_idle_hours = max(0.0, float(_setting(plugin_ctx, "idle_sync_min_idle_minutes", 15)) / 60.0)
+    except (TypeError, ValueError):
+        interval_hours, min_idle_hours = 1.0, 0.25
+    register(
+        IDLE_SYNC_TASK_NAME,
+        partial(idle_sync_once, plugin_ctx=plugin_ctx),
+        interval_hours=interval_hours,
+        min_idle_hours=min_idle_hours,
+        first_run="immediate",
+    )
+    return True
 
 
 def handle_stats(args: dict, plugin_ctx: Any = None, **kw: Any) -> str:

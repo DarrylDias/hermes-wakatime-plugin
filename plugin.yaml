@@ -1,7 +1,7 @@
 name: wakatime
 label: WakaTime
 kind: standalone
-version: 0.2.0
+version: 0.3.0
 manifest_version: 2
 api_version: 1
 license: MIT
@@ -51,6 +51,14 @@ config_schema:
     type: int
     default: 1
     description: "Offline heartbeats synced alongside each heartbeat. 0 syncs all; 1 keeps hook latency low."
+  idle_sync_interval_hours:
+    type: int
+    default: 1
+    description: "Minimum hours between background flushes of the offline heartbeat queue (host floors to 1)."
+  idle_sync_min_idle_minutes:
+    type: int
+    default: 15
+    description: "Minutes of Hermes inactivity required before the background sync idle task runs."
 tags:
   - wakatime
   - coding-time
