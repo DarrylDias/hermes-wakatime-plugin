@@ -4,6 +4,24 @@ All notable changes to this plugin are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-29
+
+### Fixed
+
+- Queued heartbeats could accumulate indefinitely without reaching WakaTime: delivery
+  depended on a manual `hermes wakatime sync` (or the 1-per-event opportunistic flush),
+  so the dashboard could stay empty for hours while heartbeats piled up in the offline
+  store. The plugin now registers an `offline-sync` idle task that flushes the queue in
+  the background (default: at most hourly, after 15 minutes of Hermes inactivity, first
+  run immediate). Closes #1.
+
+### Added
+
+- Plugin settings `idle_sync_interval_hours` (default `1`) and `idle_sync_min_idle_minutes`
+  (default `15`) controlling the background sync.
+- Regression tests for idle-task registration and the background sync callable, including
+  graceful degradation on hosts without the idle-task API.
+
 ## [0.2.0] - 2026-11-10
 
 ### Added

@@ -61,7 +61,7 @@ class HeartbeatArgsTests(unittest.TestCase):
         self.assertTrue(os.path.isabs(entity))
         self.assertIn("--plugin", args)
         plugin_value = args[args.index("--plugin") + 1]
-        self.assertIn("hermes-wakatime/0.2.0", plugin_value)
+        self.assertIn("hermes-wakatime/0.3.0", plugin_value)
         self.assertIn("--write", args)
         self.assertIn("--ai-line-changes", args)
         self.assertIn("--sync-ai-disabled", args)
@@ -132,7 +132,7 @@ class CredentialMaskingTests(unittest.TestCase):
 
     def test_plugin_string(self):
         self.assertTrue(paths.plugin_string().startswith("hermes/"))
-        self.assertIn("hermes-wakatime/0.2.0", paths.plugin_string())
+        self.assertIn("hermes-wakatime/0.3.0", paths.plugin_string())
 
 
 class ToolSuccessTests(unittest.TestCase):
@@ -217,6 +217,83 @@ class VersionCompareTests(unittest.TestCase):
         self.assertTrue(wakatime_cli._version_matches("wakatime-cli v2.28.4", "v2.28.4"))
         self.assertFalse(wakatime_cli._version_matches("v2.27.0", "v2.28.4"))
         self.assertFalse(wakatime_cli._version_matches(None, "v2.28.4"))
+
+
+class _RecordingPluginCtx:
+    """Minimal plugin context recording registrations (no Hermes core imports)."""
+
+    def __init__(self):
+        self.tools = []
+        self.hooks = []
+        self.cli_commands = []
+        self.idle_tasks = []
+
+    def register_tool(self, **kwargs):
+        self.tools.append(kwargs)
+
+    def register_hook(self, name, fn):
+        self.hooks.append(name)
+
+    def register_cli_command(self, **kwargs):
+        self.cli_commands.append(kwargs)
+
+    def get_config(self, key, default=None):
+        return default
+
+    def register_idle_task(self, name, fn, **kwargs):
+        self.idle_tasks.append((name, fn, kwargs))
+
+
+class _LegacyPluginCtx:
+    """Pre-idle-task-API host: no register_idle_task attribute at all."""
+
+    def register_tool(self, **kwargs):
+        pass
+
+    def register_hook(self, name, fn):
+        pass
+
+    def register_cli_command(self, **kwargs):
+        pass
+
+    def get_config(self, key, default=None):
+        return default
+
+
+class IdleSyncTests(unittest.TestCase):
+    def test_register_seeds_background_sync_idle_task(self):
+        import hermes_wakatime_plugin as plugin
+
+        ctx = _RecordingPluginCtx()
+        plugin.register(ctx)
+        self.assertEqual(len(ctx.idle_tasks), 1, "plugin must register exactly one idle task")
+        name, fn, kwargs = ctx.idle_tasks[0]
+        self.assertEqual(name, "offline-sync")
+        self.assertTrue(callable(fn))
+        self.assertGreaterEqual(kwargs.get("interval_hours", 0), 1)
+        self.assertEqual(kwargs.get("first_run"), "immediate")
+
+    def test_idle_sync_callable_flushes_queue(self):
+        with unittest.mock.patch.object(
+            client, "sync_offline", return_value={"exit_code": 0, "stdout": "synced"}
+        ) as sync:
+            summary = tools.idle_sync_once(plugin_ctx=None)
+        sync.assert_called_once()
+        self.assertIsInstance(summary, str)
+        self.assertTrue(summary)
+
+    def test_idle_sync_callable_swallows_errors(self):
+        with unittest.mock.patch.object(
+            client, "sync_offline", side_effect=client.WakaTimeClientError("api down")
+        ):
+            summary = tools.idle_sync_once(plugin_ctx=None)
+        self.assertIsInstance(summary, str)
+        self.assertIn("api down", summary)
+
+    def test_register_survives_host_without_idle_task_api(self):
+        import hermes_wakatime_plugin as plugin
+
+        plugin.register(_LegacyPluginCtx())  # must not raise
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ from . import wakatime_cli, wakatime_schemas as s, wakatime_tools as t
 logger = logging.getLogger(__name__)
 
 TOOLSET = "wakatime"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.3.0"
 
 
 def register(ctx) -> None:
@@ -55,6 +55,12 @@ def register(ctx) -> None:
         setup_fn=wakatime_cli.setup_cli,
         handler_fn=wakatime_cli.handle_cli,
     )
+
+    try:
+        t.register_idle_sync(ctx)
+    except Exception:  # noqa: BLE001 -- background sync must never break plugin load
+        logger.debug("wakatime idle sync registration failed", exc_info=True)
+
     logger.info("wakatime plugin registered: 6 tools, 1 hook, `hermes wakatime` CLI")
 
 
