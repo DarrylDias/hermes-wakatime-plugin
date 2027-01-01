@@ -40,6 +40,10 @@ _TOOL_KINDS = {
 # the CLI's "is a directory" line-count warning is cosmetic; project time still accrues.
 _TERMINAL_TOOLS = {"terminal"}
 
+# execute_code scripts frequently wrap shell/file operations; the hook only sees the
+# outer tool, so track them at the session's persistent working directory (issue #5).
+_EXECUTE_CODE_TOOLS = {"execute_code"}
+
 _CD_TARGET_RE = re.compile(r"""(?:^|&&|;|\|\||\n)\s*cd\s+(?:-{1,2}\w+\s+)*(['"]?)(~?[^\s'"]+)\1""")
 
 _last_heartbeat_at: dict[str, float] = {}
@@ -469,13 +473,47 @@ def _tool_succeeded(result: Any) -> bool:
     return True
 
 
-def _terminal_workdir(args: dict) -> Optional[str]:
+def _session_cwd(session_id: Optional[str]) -> Optional[str]:
+    """The session's persistent working directory from Hermes state.db (issue #5).
+
+    The post_tool_call hook carries ``session_id`` but no cwd; sessions store their
+    working directory in ``sessions.cwd``. Read-only single-row lookup, fail-open:
+    any problem (no db, no row, NULL/missing dir, lock) returns None and the caller
+    skips the heartbeat.
+    """
+    if not session_id:
+        return None
+    try:
+        import sqlite3
+
+        hermes_home = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+        db = hermes_home / "state.db"
+        if not db.is_file():
+            return None
+        con = sqlite3.connect(f"file:{db.resolve()}?mode=ro", uri=True, timeout=2.0)
+        try:
+            row = con.execute(
+                "SELECT cwd FROM sessions WHERE id = ?", (str(session_id),)
+            ).fetchone()
+        finally:
+            con.close()
+        if row and isinstance(row[0], str) and row[0].strip():
+            cand = Path(row[0].strip()).expanduser()
+            if cand.is_dir():
+                return str(cand.resolve())
+        return None
+    except Exception:  # noqa: BLE001 -- tracking must never break tool calls
+        logger.debug("session cwd lookup failed for %r", session_id, exc_info=True)
+        return None
+
+
+def _terminal_workdir(args: dict, session_id: Optional[str] = None) -> Optional[str]:
     """Best-effort project directory for a terminal tool call.
 
-    Resolution order: the tool's ``workdir`` argument, then the first ``cd <dir>``
-    target in the command. Relative ``cd`` targets resolve against the user's home
-    directory (the terminal backend's persistent cwd is not visible to hooks).
-    Returns None when nothing resolves to an existing directory.
+    Resolution order: the tool's ``workdir`` argument, the first ``cd <dir>`` target
+    in the command, then the session's persistent cwd from state.db. Relative ``cd``
+    targets resolve against the user's home directory. Returns None when nothing
+    resolves to an existing directory.
     """
     wd = args.get("workdir")
     if isinstance(wd, str) and wd.strip():
@@ -493,17 +531,11 @@ def _terminal_workdir(args: dict) -> Optional[str]:
                     cand = Path.home() / cand
                 if cand.is_dir():
                     return str(cand.resolve())
-    return None
+    return _session_cwd(session_id)
 
 
-def _heartbeat_terminal(args: Any, result: Any, plugin_ctx: Any) -> None:
-    """Project-level heartbeat for a terminal tool call (closes #3). Never raises."""
-    if not isinstance(args, dict) or not _tool_succeeded(result):
-        return
-    workdir = _terminal_workdir(args)
-    if not workdir:
-        logger.debug("terminal heartbeat skipped: no resolvable workdir")
-        return
+def _send_dir_heartbeat(workdir: str, plugin_ctx: Any) -> None:
+    """Rate-limited project-level heartbeat for a resolved working directory. Never raises."""
     interval = max(0, _int_setting(plugin_ctx, "min_heartbeat_interval_seconds", 60))
     now = time.monotonic()
     key = "dir:" + os.path.normcase(workdir)
@@ -524,9 +556,32 @@ def _heartbeat_terminal(args: Any, result: Any, plugin_ctx: Any) -> None:
             timeout=20.0,
         )
     except client.WakaTimeClientError as exc:
-        logger.debug("wakatime terminal heartbeat failed for %s: %s", workdir, exc)
+        logger.debug("wakatime directory heartbeat failed for %s: %s", workdir, exc)
     except Exception:  # noqa: BLE001 -- hooks must never break tool calls
-        logger.debug("wakatime terminal heartbeat unexpected failure", exc_info=True)
+        logger.debug("wakatime directory heartbeat unexpected failure", exc_info=True)
+
+
+def _heartbeat_terminal(
+    args: Any, result: Any, plugin_ctx: Any, session_id: Optional[str] = None,
+) -> None:
+    """Project-level heartbeat for a terminal tool call (closes #3, #5). Never raises."""
+    if not isinstance(args, dict) or not _tool_succeeded(result):
+        return
+    workdir = _terminal_workdir(args, session_id=session_id)
+    if not workdir:
+        logger.debug("terminal heartbeat skipped: no resolvable workdir")
+        return
+    _send_dir_heartbeat(workdir, plugin_ctx)
+
+
+def _heartbeat_execute_code(result: Any, plugin_ctx: Any, session_id: Optional[str]) -> None:
+    """Session-cwd heartbeat for execute_code calls (closes #5). Never raises."""
+    if not _tool_succeeded(result):
+        return
+    workdir = _session_cwd(session_id)
+    if not workdir:
+        return
+    _send_dir_heartbeat(workdir, plugin_ctx)
 
 
 def handle_post_tool_call(
@@ -536,13 +591,18 @@ def handle_post_tool_call(
     task_id: Optional[str] = None,
     duration_ms: Optional[int] = None,
     plugin_ctx: Any = None,
+    session_id: Optional[str] = None,
     **kwargs: Any,
 ) -> None:
     """Send a rate-limited heartbeat for file activity in a completed Hermes tool call."""
     name = str(tool_name)
     if name in _TERMINAL_TOOLS:
         if _bool_setting(plugin_ctx, "track_terminal", True):
-            _heartbeat_terminal(args, result, plugin_ctx)
+            _heartbeat_terminal(args, result, plugin_ctx, session_id=session_id)
+        return
+    if name in _EXECUTE_CODE_TOOLS:
+        if _bool_setting(plugin_ctx, "track_execute_code", True):
+            _heartbeat_execute_code(result, plugin_ctx, session_id)
         return
     kind = _TOOL_KINDS.get(name)
     if kind is None:

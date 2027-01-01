@@ -61,7 +61,7 @@ class HeartbeatArgsTests(unittest.TestCase):
         self.assertTrue(os.path.isabs(entity))
         self.assertIn("--plugin", args)
         plugin_value = args[args.index("--plugin") + 1]
-        self.assertIn("hermes-wakatime/0.4.0", plugin_value)
+        self.assertIn("hermes-wakatime/0.5.0", plugin_value)
         self.assertIn("--write", args)
         self.assertIn("--ai-line-changes", args)
         self.assertIn("--sync-ai-disabled", args)
@@ -132,7 +132,7 @@ class CredentialMaskingTests(unittest.TestCase):
 
     def test_plugin_string(self):
         self.assertTrue(paths.plugin_string().startswith("hermes/"))
-        self.assertIn("hermes-wakatime/0.4.0", paths.plugin_string())
+        self.assertIn("hermes-wakatime/0.5.0", paths.plugin_string())
 
 
 class ToolSuccessTests(unittest.TestCase):
@@ -356,6 +356,96 @@ class TerminalTrackingTests(unittest.TestCase):
                     '{"success": false, "error": "boom"}', plugin_ctx=None,
                 )
             send.assert_not_called()
+
+
+class SessionCwdTrackingTests(unittest.TestCase):
+    def setUp(self):
+        tools._last_heartbeat_at.clear()
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = Path(self._tmp.name)
+        self.project = self.home / "proj"
+        self.project.mkdir()
+        env = unittest.mock.patch.dict(os.environ, {"HERMES_HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _make_state_db(self, sessions):
+        import sqlite3
+        con = sqlite3.connect(self.home / "state.db")
+        con.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT)")
+        for sid, cwd in sessions.items():
+            con.execute("INSERT INTO sessions (id, cwd) VALUES (?, ?)", (sid, cwd))
+        con.commit()
+        con.close()
+
+    def test_session_cwd_returns_verified_directory(self):
+        self._make_state_db({"s1": str(self.project)})
+        self.assertEqual(tools._session_cwd("s1"), str(self.project.resolve()))
+
+    def test_session_cwd_fail_open(self):
+        self.assertIsNone(tools._session_cwd("s1"))  # no db at all
+        self._make_state_db({"s2": None, "s3": str(self.home / "gone")})
+        self.assertIsNone(tools._session_cwd("missing"))
+        self.assertIsNone(tools._session_cwd("s2"))  # NULL cwd
+        self.assertIsNone(tools._session_cwd("s3"))  # nonexistent dir
+        self.assertIsNone(tools._session_cwd(None))
+        self.assertIsNone(tools._session_cwd(""))
+
+    def test_terminal_bare_command_falls_back_to_session_cwd(self):
+        self._make_state_db({"s1": str(self.project)})
+        with unittest.mock.patch.object(client, "send_heartbeat", return_value={"exit_code": 0}) as send:
+            tools.handle_post_tool_call(
+                "terminal", {"command": "go build ./..."}, "ok", plugin_ctx=None, session_id="s1",
+            )
+        send.assert_called_once()
+        self.assertEqual(Path(send.call_args[0][0]).resolve(), self.project.resolve())
+
+    def test_terminal_prefers_workdir_over_session_cwd(self):
+        self._make_state_db({"s1": str(self.project)})
+        with unittest.mock.patch.object(client, "send_heartbeat", return_value={"exit_code": 0}) as send:
+            tools.handle_post_tool_call(
+                "terminal", {"command": "ls", "workdir": str(self.home)}, "ok", plugin_ctx=None, session_id="s1",
+            )
+        send.assert_called_once()
+        self.assertEqual(Path(send.call_args[0][0]).resolve(), self.home.resolve())
+
+    def test_execute_code_heartbeats_session_cwd(self):
+        self._make_state_db({"s1": str(self.project)})
+        with unittest.mock.patch.object(client, "send_heartbeat", return_value={"exit_code": 0}) as send:
+            tools.handle_post_tool_call("execute_code", {"code": "print(1)"}, "ok", plugin_ctx=None, session_id="s1")
+        send.assert_called_once()
+
+    def test_execute_code_skipped_when_unresolvable_or_failed(self):
+        self._make_state_db({})
+        with unittest.mock.patch.object(client, "send_heartbeat") as send:
+            tools.handle_post_tool_call("execute_code", {"code": "print(1)"}, "ok", plugin_ctx=None, session_id="s1")
+            tools.handle_post_tool_call(
+                "execute_code", {"code": "print(1)"},
+                '{"success": false, "error": "x"}', plugin_ctx=None, session_id="s1",
+            )
+        send.assert_not_called()
+
+    def test_execute_code_setting_disables(self):
+        self._make_state_db({"s1": str(self.project)})
+
+        class Ctx:
+            def get_config(self, key, default=None):
+                if key == "track_execute_code":
+                    return False
+                return default
+
+        with unittest.mock.patch.object(client, "send_heartbeat") as send:
+            tools.handle_post_tool_call("execute_code", {"code": "print(1)"}, "ok", plugin_ctx=Ctx(), session_id="s1")
+        send.assert_not_called()
+
+    def test_directory_rate_limit_shared_across_tools(self):
+        self._make_state_db({"s1": str(self.project)})
+        with unittest.mock.patch.object(client, "send_heartbeat", return_value={"exit_code": 0}) as send:
+            tools.handle_post_tool_call("terminal", {"command": "ls"}, "ok", plugin_ctx=None, session_id="s1")
+            tools.handle_post_tool_call("execute_code", {"code": "x"}, "ok", plugin_ctx=None, session_id="s1")
+        send.assert_called_once()
 
 
 if __name__ == "__main__":
