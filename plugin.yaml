@@ -1,7 +1,7 @@
 name: wakatime
 label: WakaTime
 kind: standalone
-version: 0.4.0
+version: 0.5.0
 manifest_version: 2
 api_version: 1
 license: MIT
@@ -62,7 +62,11 @@ config_schema:
   track_terminal:
     type: bool
     default: true
-    description: "Send project-level heartbeats for terminal tool calls (workdir or leading cd target)."
+    description: "Send project-level heartbeats for terminal tool calls (workdir, leading cd target, or session cwd)."
+  track_execute_code:
+    type: bool
+    default: true
+    description: "Track execute_code calls at the session's working directory (state.db cwd lookup)."
 tags:
   - wakatime
   - coding-time

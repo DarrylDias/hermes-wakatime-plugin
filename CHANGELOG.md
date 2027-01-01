@@ -4,6 +4,17 @@ All notable changes to this plugin are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2027-01-01
+
+### Added
+
+- Session-cwd tracking: terminal calls with no `workdir`/`cd` now fall back to the
+  session's persistent working directory (read-only `sessions.cwd` lookup in
+  `$HERMES_HOME/state.db`, keyed by the hook's `session_id`, fail-open), and
+  `execute_code` calls are tracked the same way behind the new `track_execute_code`
+  setting (default `true`). Sessions whose backend cwd is already the project no
+  longer disappear from the dashboard. Closes #5.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

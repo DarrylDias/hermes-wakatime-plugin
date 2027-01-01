@@ -110,7 +110,8 @@ Plugins panel):
 | `fallback_project` | `"hermes"` | Project name passed with `--alternate-project` when the CLI cannot detect one. |
 | `min_heartbeat_interval_seconds` | `60` | Per-file rate limit for automatic heartbeats. |
 | `track_file_edits` | `true` | Enable/disable automatic file-activity heartbeats. |
-| `track_terminal` | `true` | Send project-level heartbeats for terminal tool calls (workdir or leading cd target). |
+| `track_terminal` | `true` | Send project-level heartbeats for terminal tool calls (workdir, leading cd target, or session cwd). |
+| `track_execute_code` | `true` | Track `execute_code` calls at the session's working directory (state.db cwd lookup). |
 | `heartbeat_sync_limit` | `1` | Offline queue entries flushed alongside each heartbeat. `1` keeps hook latency low; `0` syncs all (slow). |
 | `idle_sync_interval_hours` | `1` | Minimum hours between background flushes of the offline queue (the host floors this to 1). |
 | `idle_sync_min_idle_minutes` | `15` | Minutes of Hermes inactivity required before the background sync idle task runs. |
@@ -151,11 +152,13 @@ without a manual sync. Tune it with `idle_sync_interval_hours` / `idle_sync_min_
 or pause it with `hermes plugins idle-tasks wakatime --pause offline-sync`.
 
 `terminal` calls send one project-level heartbeat for the resolved working directory
-(the `workdir` argument, else the first `cd <dir>` target in the command), rate-limited
-per directory like files, so terminal-heavy stretches of a session accrue time instead
-of counting as idle gaps. Directory entities are WakaTime's terminal-tracking pattern;
-the CLI's "is a directory" line-count warning is cosmetic. Disable with
-`track_terminal: false`.
+(the `workdir` argument, else the first `cd <dir>` target, else the session's persistent
+cwd looked up in `$HERMES_HOME/state.db` by `session_id`), rate-limited per directory
+like files, so terminal-heavy stretches of a session accrue time instead of counting as
+idle gaps. `execute_code` calls — whose wrapped shell/file operations the hook cannot
+see — are tracked the same way, behind the `track_execute_code` setting. Directory
+entities are WakaTime's terminal-tracking pattern; the CLI's "is a directory"
+line-count warning is cosmetic. Sessions with no discoverable cwd are skipped silently.
 
 ## CLI examples
 
